@@ -32,6 +32,16 @@ inputs:
   xcode:
     description: Xcode version prefix to select, e.g. "26" or "27.0" (newest non-beta match). Empty keeps the runner default.
     default: ""
+  development-signing:
+    description: >-
+      "false" builds the archive unsigned, so a run does not create an Apple
+      Development certificate; only the export signs. The app target's
+      entitlements are kept and checked before the upload. Not for apps whose
+      extensions have entitlements of their own.
+    default: "true"
+  validate-only:
+    description: '"true" asks App Store Connect to validate the .ipa instead of uploading it. Needs destination=export or development-signing=false.'
+    default: "false"
   key-id:
     description: App Store Connect API key ID
     required: true
@@ -72,6 +82,8 @@ runs:
         MARKETING_VERSION: ${{ inputs.marketing-version }}
         CONFIGURATION: ${{ inputs.configuration }}
         BUILD_SETTINGS: ${{ inputs.build-settings }}
+        DEVELOPMENT_SIGNING: ${{ inputs.development-signing }}
+        VALIDATE_ONLY: ${{ inputs.validate-only }}
         ASC_KEY_ID: ${{ inputs.key-id }}
         ASC_ISSUER_ID: ${{ inputs.issuer-id }}
         ASC_PRIVATE_KEY: ${{ inputs.private-key }}

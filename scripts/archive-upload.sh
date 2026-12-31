@@ -6,6 +6,13 @@
 # so no certificate or profile is stored in secrets (the key needs the Admin
 # role, or App Manager with access to cloud-managed certificates).
 #
+# On a fresh runner, automatic signing also creates an Apple Development
+# certificate for the archive step on every run, until the account hits Apple's
+# limit. DEVELOPMENT_SIGNING=false avoids that: the archive is built unsigned and
+# only the export signs it. The app's entitlements normally travel in the
+# archive's signature, so they are put there with an ad hoc signature instead,
+# and checked again in the exported .ipa before anything is uploaded.
+#
 # If the export options set destination=upload, the export uploads; otherwise
 # the exported .ipa is uploaded with altool.
 #
@@ -22,6 +29,8 @@ set -euo pipefail
 : "${ASC_KEY_ID:?set ASC_KEY_ID}"
 : "${ASC_ISSUER_ID:?set ASC_ISSUER_ID}"
 : "${ASC_KEY_PATH:?set ASC_KEY_PATH}"
+
+scripts="$(cd "$(dirname "$0")" && pwd)"
 
 if [[ -n "${PROJECT:-}" && -z "${WORKSPACE:-}" ]]; then
 	container=(-project "${PROJECT}")
@@ -46,8 +55,35 @@ while IFS= read -r line; do
 done <<<"${BUILD_SETTINGS:-}"
 
 configuration="${CONFIGURATION:-Release}"
+development_signing="${DEVELOPMENT_SIGNING:-true}"
+validate_only="${VALIDATE_ONLY:-false}"
+for flag in "${development_signing}" "${validate_only}"; do
+	[[ "${flag}" == true || "${flag}" == false ]] || { echo "error: development-signing and validate-only take true or false, got '${flag}'" >&2; exit 2; }
+done
 archive="${OUTPUT_DIR}/${SCHEME}.xcarchive"
 export_dir="${OUTPUT_DIR}/export"
+
+entitlements=""
+if [[ "${development_signing}" == false ]]; then
+	# Without an .ipa there is nothing to check or validate before the upload.
+	mkdir -p "${OUTPUT_DIR}"
+	cp "${EXPORT_OPTIONS}" "${OUTPUT_DIR}/ExportOptions.plist"
+	EXPORT_OPTIONS="${OUTPUT_DIR}/ExportOptions.plist"
+	plutil -replace destination -string export "${EXPORT_OPTIONS}"
+	entitlements="$(xcodebuild -showBuildSettings -json "${container[@]}" -scheme "${SCHEME}" \
+		-configuration "${configuration}" -destination generic/platform=iOS archive |
+		"${scripts}/entitlements.py" find)"
+	settings+=("CODE_SIGNING_ALLOWED=NO")
+	archive_auth=()
+else
+	archive_auth=("${auth[@]}")
+fi
+
+destination="$(/usr/libexec/PlistBuddy -c 'Print :destination' "${EXPORT_OPTIONS}" 2>/dev/null || echo export)"
+if [[ "${validate_only}" == true && "${destination}" == upload ]]; then
+	echo "error: validate-only needs export options with destination=export, or the export would upload" >&2
+	exit 2
+fi
 
 echo "==> archive ${SCHEME} (${configuration}, build ${BUILD_NUMBER}${MARKETING_VERSION:+, version ${MARKETING_VERSION}})"
 xcodebuild archive \
@@ -56,8 +92,14 @@ xcodebuild archive \
 	-configuration "${configuration}" \
 	-destination generic/platform=iOS \
 	-archivePath "${archive}" \
-	"${auth[@]}" \
+	${archive_auth[@]+"${archive_auth[@]}"} \
 	"${settings[@]}"
+
+if [[ -n "${entitlements}" ]]; then
+	echo "==> ad hoc sign with ${entitlements}"
+	app="$(find "${archive}/Products/Applications" -maxdepth 1 -name '*.app' | head -n 1)"
+	codesign --force --sign - --entitlements "${entitlements}" "${app}"
+fi
 
 echo "==> export"
 xcodebuild -exportArchive \
@@ -66,7 +108,6 @@ xcodebuild -exportArchive \
 	-exportPath "${export_dir}" \
 	"${auth[@]}"
 
-destination="$(/usr/libexec/PlistBuddy -c 'Print :destination' "${EXPORT_OPTIONS}" 2>/dev/null || echo export)"
 ipa=""
 if [[ "${destination}" != upload ]]; then
 	ipa="$(find "${export_dir}" -maxdepth 1 -name '*.ipa' | head -n 1)"
@@ -77,16 +118,29 @@ if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
 	echo "ipa-path=${ipa}" >>"${GITHUB_OUTPUT}"
 fi
 
+if [[ -n "${entitlements}" ]]; then
+	echo "==> check the exported app's entitlements"
+	unzip -q -o "${ipa}" 'Payload/*' -d "${OUTPUT_DIR}/check"
+	codesign -d --entitlements - --xml "$(find "${OUTPUT_DIR}/check/Payload" -maxdepth 1 -name '*.app' | head -n 1)" |
+		"${scripts}/entitlements.py" check "${entitlements}"
+fi
+
 if [[ "${destination}" == upload ]]; then
 	echo "==> uploaded by the export (destination=upload)"
 else
-	echo "==> upload ${ipa}"
+	action=--upload-app
+	[[ "${validate_only}" == true ]] && action=--validate-app
+	echo "==> altool ${action} ${ipa}"
 	# altool finds the key by name (AuthKey_<id>.p8) in API_PRIVATE_KEYS_DIR.
-	API_PRIVATE_KEYS_DIR="$(dirname "${ASC_KEY_PATH}")" xcrun altool --upload-app \
+	API_PRIVATE_KEYS_DIR="$(dirname "${ASC_KEY_PATH}")" xcrun altool "${action}" \
 		--type ios \
 		--file "${ipa}" \
 		--apiKey "${ASC_KEY_ID}" \
 		--apiIssuer "${ASC_ISSUER_ID}"
 fi
 
-echo "==> build ${BUILD_NUMBER} uploaded"
+if [[ "${validate_only}" == true ]]; then
+	echo "==> build ${BUILD_NUMBER} validated, not uploaded"
+else
+	echo "==> build ${BUILD_NUMBER} uploaded"
+fi
