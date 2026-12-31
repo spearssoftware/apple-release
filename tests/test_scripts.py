@@ -148,11 +148,18 @@ class EntitlementsTests(unittest.TestCase):
 
     def test_find_rejects_build_variables_and_unclear_apps(self):
         with tempfile.TemporaryDirectory() as tmp:
-            Path(tmp, "App.entitlements").write_bytes(plistlib.dumps({"keychain-access-groups": ["$(AppIdentifierPrefix)a"]}))
-            with self.assertRaises(ValueError):
-                entitlements.find([self.target(tmp, "app", "App.entitlements")])
+            for group in ("$(AppIdentifierPrefix)a", "${AppIdentifierPrefix}a"):
+                Path(tmp, "App.entitlements").write_bytes(plistlib.dumps({"keychain-access-groups": [group]}))
+                with self.assertRaises(ValueError):
+                    entitlements.find([self.target(tmp, "app", "App.entitlements")])
             with self.assertRaises(ValueError):
                 entitlements.find([self.target(tmp, "appex")])
+
+    def test_extensions_with_entitlements_are_rejected(self):
+        app = self.target("/", "app", "App.entitlements")
+        entitlements.reject_extensions([app, self.target("/", "appex")])
+        with self.assertRaises(ValueError):
+            entitlements.reject_extensions([app, self.target("/", "appex", "Widget.entitlements")])
 
     def test_check_wants_every_entitlement_and_production_push(self):
         signed = {**self.SOURCE, "aps-environment": "production", "application-identifier": "TEAM.a"}

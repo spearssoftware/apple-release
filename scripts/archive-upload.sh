@@ -41,6 +41,16 @@ else
 	exit 2
 fi
 
+only_app() {
+	local apps
+	apps="$(find "$1" -maxdepth 1 -name '*.app')"
+	if [[ -z "${apps}" || "${apps}" == *$'\n'* ]]; then
+		echo "error: expected one app in $1, found: ${apps:-none}" >&2
+		return 1
+	fi
+	echo "${apps}"
+}
+
 auth=(
 	-allowProvisioningUpdates
 	-authenticationKeyID "${ASC_KEY_ID}"
@@ -60,29 +70,28 @@ validate_only="${VALIDATE_ONLY:-false}"
 for flag in "${development_signing}" "${validate_only}"; do
 	[[ "${flag}" == true || "${flag}" == false ]] || { echo "error: development-signing and validate-only take true or false, got '${flag}'" >&2; exit 2; }
 done
+mkdir -p "${OUTPUT_DIR}"
 archive="${OUTPUT_DIR}/${SCHEME}.xcarchive"
 export_dir="${OUTPUT_DIR}/export"
 
 entitlements=""
 if [[ "${development_signing}" == false ]]; then
-	# Without an .ipa there is nothing to check or validate before the upload.
-	mkdir -p "${OUTPUT_DIR}"
-	cp "${EXPORT_OPTIONS}" "${OUTPUT_DIR}/ExportOptions.plist"
-	EXPORT_OPTIONS="${OUTPUT_DIR}/ExportOptions.plist"
-	plutil -replace destination -string export "${EXPORT_OPTIONS}"
+	if [[ -z "${PROJECT:-}" ]]; then
+		# xcodebuild lists every target, extensions included, only for a project.
+		echo "error: development-signing=false needs project, not workspace, to check the extensions' entitlements" >&2
+		exit 2
+	fi
+	xcodebuild -showBuildSettings -json "${container[@]}" -alltargets \
+		-configuration "${configuration}" -sdk iphoneos "${settings[@]}" |
+		"${scripts}/entitlements.py" extensions
 	entitlements="$(xcodebuild -showBuildSettings -json "${container[@]}" -scheme "${SCHEME}" \
-		-configuration "${configuration}" -destination generic/platform=iOS archive |
+		-configuration "${configuration}" -destination generic/platform=iOS "${settings[@]}" archive |
 		"${scripts}/entitlements.py" find)"
+	[[ -n "${entitlements}" ]] || echo "==> ${SCHEME} has no entitlements file, so there are none to keep or check"
 	settings+=("CODE_SIGNING_ALLOWED=NO")
 	archive_auth=()
 else
 	archive_auth=("${auth[@]}")
-fi
-
-destination="$(/usr/libexec/PlistBuddy -c 'Print :destination' "${EXPORT_OPTIONS}" 2>/dev/null || echo export)"
-if [[ "${validate_only}" == true && "${destination}" == upload ]]; then
-	echo "error: validate-only needs export options with destination=export, or the export would upload" >&2
-	exit 2
 fi
 
 echo "==> archive ${SCHEME} (${configuration}, build ${BUILD_NUMBER}${MARKETING_VERSION:+, version ${MARKETING_VERSION}})"
@@ -97,9 +106,18 @@ xcodebuild archive \
 
 if [[ -n "${entitlements}" ]]; then
 	echo "==> ad hoc sign with ${entitlements}"
-	app="$(find "${archive}/Products/Applications" -maxdepth 1 -name '*.app' | head -n 1)"
+	app="$(only_app "${archive}/Products/Applications")"
 	codesign --force --sign - --entitlements "${entitlements}" "${app}"
 fi
+
+if [[ "${development_signing}" == false || "${validate_only}" == true ]]; then
+	# Keep the export from uploading: the .ipa has to be checked or validated
+	# first. Done after the archive, whose scripts may write the export options.
+	cp "${EXPORT_OPTIONS}" "${OUTPUT_DIR}/ExportOptions.plist"
+	EXPORT_OPTIONS="${OUTPUT_DIR}/ExportOptions.plist"
+	plutil -replace destination -string export "${EXPORT_OPTIONS}"
+fi
+destination="$(/usr/libexec/PlistBuddy -c 'Print :destination' "${EXPORT_OPTIONS}" 2>/dev/null || echo export)"
 
 echo "==> export"
 xcodebuild -exportArchive \
@@ -120,8 +138,10 @@ fi
 
 if [[ -n "${entitlements}" ]]; then
 	echo "==> check the exported app's entitlements"
-	unzip -q -o "${ipa}" 'Payload/*' -d "${OUTPUT_DIR}/check"
-	codesign -d --entitlements - --xml "$(find "${OUTPUT_DIR}/check/Payload" -maxdepth 1 -name '*.app' | head -n 1)" |
+	check="$(mktemp -d "${OUTPUT_DIR}/check.XXXXXX")"
+	unzip -q "${ipa}" 'Payload/*' -d "${check}"
+	app="$(only_app "${check}/Payload")"
+	codesign -d --entitlements - --xml "${app}" |
 		"${scripts}/entitlements.py" check "${entitlements}"
 fi
 

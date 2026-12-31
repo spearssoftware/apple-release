@@ -36,11 +36,11 @@ inputs:
     description: >-
       "false" builds the archive unsigned, so a run does not create an Apple
       Development certificate; only the export signs. The app target's
-      entitlements are kept and checked before the upload. Not for apps whose
-      extensions have entitlements of their own.
+      entitlements are kept and checked before the upload. Needs project, and
+      teamID in the export options; stops if an extension has entitlements.
     default: "true"
   validate-only:
-    description: '"true" asks App Store Connect to validate the .ipa instead of uploading it. Needs destination=export or development-signing=false.'
+    description: '"true" asks App Store Connect to validate the .ipa instead of uploading it. Works whatever destination the export options set.'
     default: "false"
   key-id:
     description: App Store Connect API key ID

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Find an app's entitlements file, and check they survived signing.
 
+extensions      reads `xcodebuild -showBuildSettings -json -alltargets` on stdin and
+                fails if an app extension has entitlements.
 find            reads `xcodebuild -showBuildSettings -json` on stdin and prints
                 the app target's entitlements path (nothing if it has none).
 check <source>  reads the signed app's entitlements plist on stdin and fails
@@ -13,6 +15,24 @@ import plistlib
 import sys
 
 
+def reject_extensions(settings):
+    names = [
+        t.get("target", "?")
+        for t in settings
+        if t["buildSettings"].get("WRAPPER_EXTENSION") == "appex" and t["buildSettings"].get("CODE_SIGN_ENTITLEMENTS")
+    ]
+    if names:
+        raise ValueError(f"development-signing=false would drop the entitlements of these extensions: {', '.join(names)}")
+
+
+def uses_variables(value):
+    if isinstance(value, dict):
+        return any(uses_variables(v) for item in value.items() for v in item)
+    if isinstance(value, list):
+        return any(uses_variables(v) for v in value)
+    return isinstance(value, str) and ("$(" in value or "${" in value)
+
+
 def find(settings):
     apps = [t["buildSettings"] for t in settings if t["buildSettings"].get("WRAPPER_EXTENSION") == "app"]
     if len(apps) != 1:
@@ -23,7 +43,7 @@ def find(settings):
     path = os.path.join(apps[0]["SRCROOT"], path)
     with open(path, "rb") as f:
         # Xcode expands these while signing, which an unsigned archive skips.
-        if b"$(" in f.read():
+        if uses_variables(plistlib.load(f)):
             raise ValueError(f"{path} uses build variables, which development-signing=false does not support")
     return path
 
@@ -41,6 +61,9 @@ def problems(source, signed):
 
 
 def main(argv):
+    if argv == ["extensions"]:
+        reject_extensions(json.load(sys.stdin))
+        return 0
     if argv == ["find"]:
         print(find(json.load(sys.stdin)))
         return 0
