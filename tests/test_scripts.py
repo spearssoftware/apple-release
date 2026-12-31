@@ -1,5 +1,6 @@
 import base64
 import os
+import plistlib
 import subprocess
 import sys
 import tempfile
@@ -11,6 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import asc  # noqa: E402
+import entitlements  # noqa: E402
 import testflight_notes  # noqa: E402
 
 FAKE_PEM = "-----BEGIN PRIVATE KEY-----\nMIGT\n-----END PRIVATE KEY-----"
@@ -129,6 +131,52 @@ class WriteKeyTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("neither a .p8", result.stderr)
             self.assertIsNone(content)
+
+
+class EntitlementsTests(unittest.TestCase):
+    SOURCE = {"aps-environment": "development", "com.apple.developer.associated-domains": ["webcredentials:example.com"]}
+
+    def target(self, tmp, extension, path=""):
+        return {"buildSettings": {"WRAPPER_EXTENSION": extension, "SRCROOT": tmp, "CODE_SIGN_ENTITLEMENTS": path}}
+
+    def test_find_returns_the_app_targets_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "App.entitlements").write_bytes(plistlib.dumps(self.SOURCE))
+            settings = [self.target(tmp, "appex"), self.target(tmp, "app", "App.entitlements")]
+            self.assertEqual(entitlements.find(settings), str(Path(tmp, "App.entitlements")))
+            self.assertEqual(entitlements.find([self.target(tmp, "app")]), "")
+
+    def test_find_rejects_build_variables_and_unclear_apps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for group in ("$(AppIdentifierPrefix)a", "${AppIdentifierPrefix}a"):
+                Path(tmp, "App.entitlements").write_bytes(plistlib.dumps({"keychain-access-groups": [group]}))
+                with self.assertRaises(ValueError):
+                    entitlements.find([self.target(tmp, "app", "App.entitlements")])
+            with self.assertRaises(ValueError):
+                entitlements.find([self.target(tmp, "appex")])
+
+    def test_extensions_with_entitlements_are_rejected(self):
+        app = self.target("/", "app", "App.entitlements")
+        entitlements.reject_extensions([app, self.target("/", "appex")])
+        with self.assertRaises(ValueError):
+            entitlements.reject_extensions([app, self.target("/", "appex", "Widget.entitlements")])
+
+    def test_check_wants_every_entitlement_and_production_push(self):
+        signed = {**self.SOURCE, "aps-environment": "production", "application-identifier": "TEAM.a"}
+        self.assertEqual(entitlements.problems(self.SOURCE, signed), [])
+        self.assertEqual(len(entitlements.problems(self.SOURCE, self.SOURCE)), 1)
+        self.assertEqual(len(entitlements.problems(self.SOURCE, {})), 2)
+
+    def test_check_command_fails_when_nothing_is_signed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp, "App.entitlements")
+            source.write_bytes(plistlib.dumps(self.SOURCE))
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "entitlements.py"), "check", str(source)],
+                input=b"", capture_output=True,
+            )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"aps-environment", result.stderr)
 
 
 if __name__ == "__main__":

@@ -88,6 +88,21 @@ save the `.ipa` as an artifact even when the upload fails; with
 it writes for xcodebuild is deleted when its step ends; the other actions keep
 the key in memory.
 
+By default a run on a fresh runner creates an Apple Development certificate for
+the archive, and they add up until the account reaches Apple's limit and builds
+fail with "Choose a certificate to revoke". Set `development-signing: "false"`
+to archive unsigned and sign only during the export, with the cloud-managed
+distribution certificate. The app target's entitlements are kept, and the run
+fails before the upload if one is missing from the signed app. It always
+produces an `.ipa`, whatever the export options say. It needs `project` (not
+`workspace`) and `teamID` in the export options. An app whose extensions have
+their own entitlements, or that embeds an App Clip or watch app, cannot use it
+yet: the run stops before the export. Extensions from a second, referenced
+`.xcodeproj` are not checked.
+
+`validate-only: "true"` has App Store Connect check the `.ipa` without
+uploading it, to test a signing or workflow change.
+
 To rewrite notes for a build already in TestFlight, run the `notes` action on
 its own with the build's number (or `newest: "true"`), from a checkout of the
 commit that was built.
