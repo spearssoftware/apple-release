@@ -41,14 +41,16 @@ else
 	exit 2
 fi
 
-only_app() {
-	local apps
-	apps="$(find "$1" -maxdepth 1 -name '*.app')"
-	if [[ -z "${apps}" || "${apps}" == *$'\n'* ]]; then
-		echo "error: expected one app in $1, found: ${apps:-none}" >&2
+# only_one <folder> <pattern>: the one match, so that an earlier app's build in
+# the same job is never signed, checked or uploaded in place of this one.
+only_one() {
+	local found
+	found="$(find "$1" -maxdepth 1 -name "$2")"
+	if [[ -z "${found}" || "${found}" == *$'\n'* ]]; then
+		echo "error: expected one $2 in $1, found: ${found:-none}" >&2
 		return 1
 	fi
-	echo "${apps}"
+	echo "${found}"
 }
 
 auth=(
@@ -104,9 +106,16 @@ xcodebuild archive \
 	${archive_auth[@]+"${archive_auth[@]}"} \
 	"${settings[@]}"
 
+if [[ "${development_signing}" == false ]]; then
+	app="$(only_one "${archive}/Products/Applications" '*.app')"
+	nested="$(find "${app}" -mindepth 1 -name '*.app')"
+	if [[ -n "${nested}" ]]; then
+		echo "error: development-signing=false does not support App Clips or watch apps, whose entitlements it would drop: ${nested}" >&2
+		exit 1
+	fi
+fi
 if [[ -n "${entitlements}" ]]; then
 	echo "==> ad hoc sign with ${entitlements}"
-	app="$(only_app "${archive}/Products/Applications")"
 	codesign --force --sign - --entitlements "${entitlements}" "${app}"
 fi
 
@@ -128,8 +137,7 @@ xcodebuild -exportArchive \
 
 ipa=""
 if [[ "${destination}" != upload ]]; then
-	ipa="$(find "${export_dir}" -maxdepth 1 -name '*.ipa' | head -n 1)"
-	[[ -n "${ipa}" ]] || { echo "error: the export produced no .ipa in ${export_dir}" >&2; exit 1; }
+	ipa="$(only_one "${export_dir}" '*.ipa')"
 fi
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
 	echo "archive-path=${archive}" >>"${GITHUB_OUTPUT}"
@@ -140,7 +148,7 @@ if [[ -n "${entitlements}" ]]; then
 	echo "==> check the exported app's entitlements"
 	check="$(mktemp -d "${OUTPUT_DIR}/check.XXXXXX")"
 	unzip -q "${ipa}" 'Payload/*' -d "${check}"
-	app="$(only_app "${check}/Payload")"
+	app="$(only_one "${check}/Payload" '*.app')"
 	codesign -d --entitlements - --xml "${app}" |
 		"${scripts}/entitlements.py" check "${entitlements}"
 fi

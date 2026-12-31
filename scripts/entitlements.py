@@ -16,13 +16,13 @@ import sys
 
 
 def reject_extensions(settings):
-    names = [
+    names = {
         t.get("target", "?")
         for t in settings
         if t["buildSettings"].get("WRAPPER_EXTENSION") == "appex" and t["buildSettings"].get("CODE_SIGN_ENTITLEMENTS")
-    ]
+    }
     if names:
-        raise ValueError(f"development-signing=false would drop the entitlements of these extensions: {', '.join(names)}")
+        raise ValueError(f"development-signing=false would drop the entitlements of these extensions: {', '.join(sorted(names))}")
 
 
 def uses_variables(value):

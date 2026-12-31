@@ -96,7 +96,9 @@ distribution certificate. The app target's entitlements are kept, and the run
 fails before the upload if one is missing from the signed app. It always
 produces an `.ipa`, whatever the export options say. It needs `project` (not
 `workspace`) and `teamID` in the export options. An app whose extensions have
-their own entitlements cannot use it yet, and the run stops before the archive.
+their own entitlements, or that embeds an App Clip or watch app, cannot use it
+yet: the run stops before the export. Extensions from a second, referenced
+`.xcodeproj` are not checked.
 
 `validate-only: "true"` has App Store Connect check the `.ipa` without
 uploading it, to test a signing or workflow change.
